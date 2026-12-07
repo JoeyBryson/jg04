@@ -28,6 +28,10 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 use crate::ffi_error::FfiError;
+use macros::{
+    db_read_method_body, db_read_mode, db_read_modes, db_requests, db_write_method_body,
+    db_write_mode, db_write_modes,
+};
 
 pub mod client;
 #[cfg(test)]

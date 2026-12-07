@@ -5,7 +5,10 @@ import com.example.jg04.NativeLogListener
 import com.example.jg04.testing.AppBackgroundTicker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import uniffi.rust_api.DbManager
 import uniffi.rust_api.NwCoreInterface
 import uniffi.rust_api.addSampleMessage
@@ -29,6 +32,13 @@ object AppCore {
         private set
 
     private val dbEventListener = UiEventListenerImpl()
+    private val _networkStatus = MutableStateFlow<NetworkOverlayState>(
+        NetworkOverlayState.NotStarted
+    )
+    val networkStatus: StateFlow<NetworkOverlayState> = _networkStatus.asStateFlow()
+    private val networkStatusListener = NetworkStatusListenerImpl { status ->
+        _networkStatus.value = NetworkOverlayState.Running(status)
+    }
 
     lateinit var nwCore: NwCoreInterface
         private set
@@ -141,6 +151,21 @@ object AppCore {
         spawnNwCore()
     }
 
+    fun notifyNetworkChange() {
+        if (!::nwCore.isInitialized) {
+            return
+        }
+
+        runCatching {
+            nwCore.notifyNetworkChange()
+        }.onFailure { exception ->
+            KotlinLogger.warn(
+                "AppCore",
+                "Failed to notify NW core of network change: ${exception.message}"
+            )
+        }
+    }
+
     fun spawnNwCore() {
         if (::nwCore.isInitialized) {
             KotlinLogger.warn(
@@ -150,10 +175,14 @@ object AppCore {
             return
         }
 
+        _networkStatus.value = NetworkOverlayState.Starting
+
         runCatching {
-            NwCoreInterface.spawn(
+            val core = NwCoreInterface.spawn(
                 dbManager.spawnClient()
             )
+            core.registerNetworkStatusListener(networkStatusListener)
+            core
         }.onSuccess { core ->
             nwCore = core
 
@@ -162,6 +191,7 @@ object AppCore {
                 "NW core spawned successfully."
             )
         }.onFailure { exception ->
+            _networkStatus.value = NetworkOverlayState.Failed
             KotlinLogger.error(
                 "AppCore",
                 "Failed to spawn NW core: ${exception.message}"

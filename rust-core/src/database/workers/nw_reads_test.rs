@@ -13,6 +13,7 @@
 
 use anyhow::Result;
 use iroh_gossip::proto::TopicId;
+use rusqlite::params;
 
 use super::test_utils::*;
 use crate::network::NwChatMemberStatus;
@@ -64,9 +65,19 @@ fn chat_reads_reject_missing_and_malformed_rows() -> Result<()> {
 #[test]
 fn empty_nw_reads_return_expected_results() -> Result<()> {
     let reader = reader_from(connection());
+    let empty_topic = TopicId::from_bytes([44; 32]);
 
     assert!(reader.get_nw_chats()?.is_empty());
     assert!(reader.get_nw_messages()?.is_empty());
+    let empty_head = reader.get_nw_chat_ledger_head(&empty_topic)?;
+    assert_eq!(empty_head.message_count, 0);
+    let mut expected_genesis = blake3::Hasher::new();
+    expected_genesis.update(b"jg04-ledger-genesis-v1");
+    expected_genesis.update(empty_topic.as_bytes());
+    assert_eq!(
+        empty_head.head_hash,
+        *expected_genesis.finalize().as_bytes()
+    );
 
     Ok(())
 }
@@ -123,6 +134,35 @@ fn network_chat_messages_use_canonical_timestamp_order() -> Result<()> {
 
     assert_eq!(messages[0].content, "earlier");
     assert_eq!(messages[1].content, "later");
+
+    let head = reader.get_nw_chat_ledger_head(&chat.topic_id)?;
+    assert_eq!(head.message_count, 2);
+    assert_eq!(
+        head.head_hash,
+        reader.get_nw_chat_chain_samples(&chat.topic_id, &[1])?[0].chain_hash
+    );
+    assert_eq!(
+        reader
+            .get_nw_chat_chain_samples(&chat.topic_id, &[1, 0, 99, 1])?
+            .iter()
+            .map(|sample| sample.seq)
+            .collect::<Vec<_>>(),
+        vec![1, 0]
+    );
+    let range = reader.get_nw_chat_message_range(&chat.topic_id, &0, &1)?;
+    assert_eq!(range.len(), 1);
+    assert_eq!(range[0].seq, 0);
+    assert_eq!(range[0].message, messages[0]);
+    assert!(
+        reader
+            .get_nw_chat_message_range(&chat.topic_id, &0, &257)
+            .is_err()
+    );
+    assert!(
+        reader
+            .get_nw_chat_message_range(&chat.topic_id, &u64::MAX, &1)
+            .is_err()
+    );
 
     Ok(())
 }
@@ -207,7 +247,7 @@ fn network_message_reads_exclude_nonmember_senders() -> Result<()> {
     assert!(
         messages
             .iter()
-            .any(|message| message.endpoint_id == profile.contact.endpoint_id)
+            .any(|message| message.author == profile.contact.endpoint_id)
     );
 
     Ok(())
@@ -225,7 +265,7 @@ fn missing_network_chat_rows_return_errors() -> Result<()> {
 }
 
 #[test]
-fn network_message_reads_reject_malformed_endpoint_rows() -> Result<()> {
+fn message_table_rejects_unknown_author_endpoints() -> Result<()> {
     let mut writer = new_writer();
     let alice = contact(1, "Alice");
 
@@ -235,23 +275,150 @@ fn network_message_reads_reject_malformed_endpoint_rows() -> Result<()> {
 
     writer.add_nw_chat(chat.clone())?;
 
-    writer.conn.execute(
-        "INSERT INTO messages (topic_id, endpoint_id, content, sent_at, message_id, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (
-            chat.topic_id.as_bytes(),
-            vec![1u8, 2, 3],
-            "bad",
-            1,
-            &[1u8; 32][..],
-            &[2u8; 64][..],
-        ),
-    )?;
+    assert!(writer
+        .conn
+        .execute(
+            "INSERT INTO messages (topic_id, endpoint_id, content, sent_at, message_id, signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (
+                chat.topic_id.as_bytes(),
+                &[3u8; 32][..],
+                "unknown author",
+                1,
+                &[1u8; 32][..],
+                &[2u8; 64][..],
+            ),
+        )
+        .is_err());
 
     let reader = reader_from(writer.conn);
+    assert!(reader.get_nw_chat_messages(&chat.topic_id)?.is_empty());
+    assert!(reader.get_nw_messages()?.is_empty());
 
-    assert!(reader.get_nw_chat_messages(&chat.topic_id).is_err());
-    assert!(reader.get_nw_messages().is_err());
+    Ok(())
+}
+
+#[test]
+fn message_table_enforces_signed_and_ledger_metadata_constraints() -> Result<()> {
+    let mut writer = new_writer();
+    let alice = contact(1, "Alice");
+    writer.add_nw_contact(alice.clone())?;
+    let chat = chat(25, vec![member(alice.clone(), NwChatMemberStatus::Joined)]);
+    writer.add_nw_chat(chat.clone())?;
+
+    let insert =
+        |message_id: &[u8], signature: &[u8], seq: Option<i64>, chain_hash: Option<&[u8]>| {
+            writer.conn.execute(
+                "INSERT INTO messages (
+                 topic_id, endpoint_id, content, sent_at, message_id, signature,
+                 seq, chain_hash
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    chat.topic_id.as_bytes(),
+                    alice.endpoint_id.as_bytes(),
+                    "test",
+                    1i64,
+                    message_id,
+                    signature,
+                    seq,
+                    chain_hash,
+                ],
+            )
+        };
+
+    let valid_message_id = [1u8; 32];
+    let valid_signature = [2u8; 64];
+    let valid_hash = [3u8; 32];
+    let short_message_id = [1u8; 31];
+    let short_signature = [2u8; 63];
+    let short_hash = [3u8; 31];
+
+    assert!(insert(&short_message_id, &valid_signature, None, None).is_err());
+    assert!(insert(&valid_message_id, &short_signature, None, None).is_err());
+    assert!(insert(&valid_message_id, &valid_signature, Some(0), None).is_err());
+    assert!(insert(&valid_message_id, &valid_signature, None, Some(&valid_hash)).is_err());
+    assert!(
+        insert(
+            &valid_message_id,
+            &valid_signature,
+            Some(-1),
+            Some(&valid_hash)
+        )
+        .is_err()
+    );
+    assert!(
+        insert(
+            &valid_message_id,
+            &valid_signature,
+            Some(0),
+            Some(&short_hash)
+        )
+        .is_err()
+    );
+
+    assert_eq!(
+        insert(
+            &valid_message_id,
+            &valid_signature,
+            Some(0),
+            Some(&valid_hash)
+        )?,
+        1
+    );
+
+    Ok(())
+}
+
+#[test]
+fn contact_deletion_is_restricted_by_historical_message_authorship() -> Result<()> {
+    let mut writer = new_writer();
+    let alice = contact(1, "Alice");
+    let bob = contact(2, "Bob");
+    writer.add_nw_contact(alice.clone())?;
+    writer.add_nw_contact(bob.clone())?;
+
+    let chat = chat(
+        26,
+        vec![
+            member(alice.clone(), NwChatMemberStatus::Joined),
+            member(bob.clone(), NwChatMemberStatus::Joined),
+        ],
+    );
+    writer.add_nw_chat(chat.clone())?;
+    writer.add_nw_message(message(chat.topic_id, alice.endpoint_id, "historical", 1))?;
+
+    // Removing Alice from current membership must not erase her signed history.
+    writer.update_chat_members(chat.topic_id, vec![member(bob, NwChatMemberStatus::Joined)])?;
+
+    assert!(
+        writer
+            .conn
+            .execute(
+                "DELETE FROM contacts WHERE endpoint_id = ?1",
+                [alice.endpoint_id.as_bytes()],
+            )
+            .is_err()
+    );
+
+    let contact_count: i64 = writer.conn.query_row(
+        "SELECT COUNT(*) FROM contacts WHERE endpoint_id = ?1",
+        [alice.endpoint_id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    let chat_count: i64 = writer.conn.query_row(
+        "SELECT COUNT(*) FROM chats WHERE topic_id = ?1",
+        [chat.topic_id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    let message_count: i64 = writer.conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE topic_id = ?1",
+        [chat.topic_id.as_bytes()],
+        |row| row.get(0),
+    )?;
+
+    assert_eq!(contact_count, 1);
+    assert_eq!(chat_count, 1);
+    assert_eq!(message_count, 1);
 
     Ok(())
 }

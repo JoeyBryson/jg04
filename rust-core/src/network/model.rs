@@ -1,16 +1,35 @@
 use iroh::EndpointId;
 use iroh::SecretKey;
+use iroh::Signature;
 use iroh_gossip::proto::TopicId;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NwMessage {
     pub topic_id: TopicId,
-    pub endpoint_id: EndpointId,
+    pub author: EndpointId,
     pub content: String,
     pub sent_at: i64,
-    pub message_id: Vec<u8>,
-    pub signature: Vec<u8>,
+    pub message_id: [u8; 32],
+    pub signature: Signature,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NwLedgerHead {
+    pub message_count: u64,
+    pub head_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NwChainSample {
+    pub seq: u64,
+    pub chain_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NwSequencedMessage {
+    pub seq: u64,
+    pub message: NwMessage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,18 +37,6 @@ pub struct NwMessage {
 pub enum NwChatMemberStatus {
     Pending = 0,
     Joined = 1,
-}
-
-impl TryFrom<i32> for NwChatMemberStatus {
-    type Error = &'static str;
-
-    fn try_from(value: i32) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Pending),
-            1 => Ok(Self::Joined),
-            _ => Err("invalid network chat member status"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

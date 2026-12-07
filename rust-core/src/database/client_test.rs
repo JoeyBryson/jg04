@@ -148,11 +148,14 @@ fn database_connections_enable_foreign_key_enforcement() -> Result<()> {
     let _manager = DbManager::spawn(db_path.to_string_lossy().into_owned())?;
 
     let writer = DbManager::start_conn(&db_path, DbMode::ReadWrite)?;
-    let writer_foreign_keys: i32 =
-        writer.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+    let writer_foreign_keys: i32 = writer.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     assert_eq!(writer_foreign_keys, 1);
 
     let topic_id = TopicId::from_bytes([31; 32]);
+    writer.execute(
+        "INSERT INTO contacts (endpoint_id, contact_name) VALUES (?1, ?2)",
+        (&[42u8; 32][..], "Message author"),
+    )?;
     writer.execute(
         "INSERT INTO chats (topic_id, chat_name) VALUES (?1, ?2)",
         (topic_id.as_bytes(), "Cascade test"),
@@ -179,8 +182,7 @@ fn database_connections_enable_foreign_key_enforcement() -> Result<()> {
     assert_eq!(remaining_messages, 0);
 
     let reader = DbManager::start_conn(&db_path, DbMode::ReadOnly)?;
-    let reader_foreign_keys: i32 =
-        reader.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+    let reader_foreign_keys: i32 = reader.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     assert_eq!(reader_foreign_keys, 1);
 
     drop(reader);
@@ -223,22 +225,22 @@ fn dbclient_get_nw_chat_messages_matches_direct_reader() -> Result<()> {
         client
             .add_nw_message(NwMessage {
                 topic_id: inserted_chat.topic_id,
-                endpoint_id: alice.endpoint_id,
+                author: alice.endpoint_id,
                 content: "first".to_string(),
                 sent_at: 1,
-                message_id: vec![1; 32],
-                signature: vec![1; 64],
+                message_id: [1; 32],
+                signature: iroh::Signature::from_bytes(&[1; 64]),
             })
             .await?;
 
         client
             .add_nw_message(NwMessage {
                 topic_id: inserted_chat.topic_id,
-                endpoint_id: profile.contact.endpoint_id,
+                author: profile.contact.endpoint_id,
                 content: "second".to_string(),
                 sent_at: 2,
-                message_id: vec![2; 32],
-                signature: vec![2; 64],
+                message_id: [2; 32],
+                signature: iroh::Signature::from_bytes(&[2; 64]),
             })
             .await?;
 
@@ -250,6 +252,81 @@ fn dbclient_get_nw_chat_messages_matches_direct_reader() -> Result<()> {
 
     assert_eq!(via_client, via_worker);
 
+    let _ = std::fs::remove_file(&db_path);
+    Ok(())
+}
+
+#[test]
+fn concurrent_message_writes_leave_one_complete_canonical_ledger() -> Result<()> {
+    let db_path = temp_db_path();
+    let manager = DbManager::spawn(db_path.to_string_lossy().into_owned())?;
+    let client = manager.spawn_client_raw();
+    let profile = profile();
+    let alice = contact(22, "Alice");
+    let topic_id = TopicId::from_bytes([22; 32]);
+    let chat = NwChat {
+        name: Some("Concurrent ledger".to_string()),
+        members: vec![
+            NwChatMember {
+                contact: profile.contact.clone(),
+                status: NwChatMemberStatus::Joined,
+            },
+            NwChatMember {
+                contact: alice.clone(),
+                status: NwChatMemberStatus::Joined,
+            },
+        ],
+        topic_id,
+    };
+    client.set_profile(profile.clone())?;
+
+    let runtime = tokio::runtime::Runtime::new()?;
+    let (head, messages, final_sample) = runtime.block_on(async {
+        client.add_nw_contact(alice.clone()).await?;
+        client.add_nw_chat(chat).await?;
+
+        let mut writes = tokio::task::JoinSet::new();
+        for index in 0..24u8 {
+            let client = client.clone();
+            let message = NwMessage {
+                topic_id,
+                author: if index % 2 == 0 {
+                    alice.endpoint_id
+                } else {
+                    profile.contact.endpoint_id
+                },
+                content: format!("concurrent {index}"),
+                sent_at: i64::from(24 - index),
+                message_id: [index + 1; 32],
+                signature: iroh::Signature::from_bytes(&[index; 64]),
+            };
+            writes.spawn(async move { client.add_nw_message(message).await });
+        }
+
+        while let Some(result) = writes.join_next().await {
+            result??;
+        }
+
+        let head = client.get_nw_chat_ledger_head(topic_id).await?;
+        let messages = client.get_nw_chat_message_range(topic_id, 0, 24).await?;
+        let final_sample = client
+            .get_nw_chat_chain_samples(topic_id, vec![23])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing final chain sample"))?;
+        anyhow::Ok((head, messages, final_sample))
+    })?;
+
+    assert_eq!(head.message_count, 24);
+    assert_eq!(messages.len(), 24);
+    for (expected_seq, sequenced_message) in messages.iter().enumerate() {
+        assert_eq!(sequenced_message.seq, expected_seq as u64);
+    }
+    assert_eq!(head.head_hash, final_sample.chain_hash);
+
+    drop(runtime);
+    drop(manager);
     let _ = std::fs::remove_file(&db_path);
     Ok(())
 }

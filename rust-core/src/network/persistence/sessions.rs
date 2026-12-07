@@ -2,8 +2,7 @@ use anyhow::Result;
 use iroh_gossip::proto::TopicId;
 
 use crate::database::client::DbClient;
-use crate::network::messaging::signed::MessageDataAndSender;
-use crate::network::{NwChat, NwMessage, NwProfile};
+use crate::network::{NwChat, NwLedgerHead, NwMessage, NwProfile};
 
 #[derive(Clone)]
 pub(in crate::network) struct SessionManagerStore {
@@ -58,25 +57,17 @@ impl SessionStore {
         &self.profile
     }
 
-    pub(in crate::network) async fn record_message(
-        &self,
-        message: MessageDataAndSender,
-    ) -> Result<()> {
+    pub(in crate::network) async fn record_message(&self, message: NwMessage) -> Result<()> {
         if message.topic_id != self.chat.topic_id {
             anyhow::bail!("signed message belongs to a different chat topic")
         }
 
-        self.db
-            .add_nw_message(NwMessage {
-                topic_id: message.topic_id,
-                endpoint_id: message.sender,
-                content: message.content,
-                sent_at: message.sent_at as i64,
-                message_id: message.message_id.to_vec(),
-                signature: message.signature,
-            })
-            .await?;
+        self.db.add_nw_message(message).await?;
 
         Ok(())
+    }
+
+    pub(in crate::network) async fn ledger_head(&self) -> Result<NwLedgerHead> {
+        Ok(self.db.get_nw_chat_ledger_head(self.chat.topic_id).await?)
     }
 }

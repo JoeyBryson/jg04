@@ -126,8 +126,12 @@
     Deleting contacts
     -----------------
 
-    Deleting a contact also deletes every chat containing that contact via
-    the `delete_chats_for_deleted_contact` trigger.
+    Deleting a contact triggers deletion of chats where that contact is a
+    current member via `delete_chats_for_deleted_contact`. Deleting a chat
+    cascades to its messages. The messages author foreign key is restrictive:
+    if the contact authored a historical message in a chat where they are no
+    longer a member, deleting the contact fails and the trigger's changes are
+    rolled back. This preserves the author reference for retained history.
 
     Deleting a chat cascades to:
 
@@ -137,7 +141,8 @@
           └──► messages
 
     The foreign keys and trigger therefore ensure that chat membership and
-    messages do not remain after their associated chat is deleted.
+    messages do not remain after their associated chat is deleted, while
+    preventing deletion of an author still referenced by retained messages.
 */
 
 
@@ -183,12 +188,21 @@ CREATE TABLE IF NOT EXISTS messages (
     sent_at INTEGER NOT NULL,
     message_id BLOB NOT NULL CHECK (length(message_id) = 32),
     signature BLOB NOT NULL CHECK (length(signature) = 64),
+    seq INTEGER CHECK (seq IS NULL OR seq >= 0),
+    chain_hash BLOB CHECK (chain_hash IS NULL OR length(chain_hash) = 32),
 
     UNIQUE (topic_id, message_id),
+    CHECK (
+        (seq IS NULL AND chain_hash IS NULL)
+        OR (seq IS NOT NULL AND chain_hash IS NOT NULL)
+    ),
 
     FOREIGN KEY (topic_id)
     REFERENCES chats (topic_id)
-    ON DELETE CASCADE
+    ON DELETE CASCADE,
+
+    FOREIGN KEY (endpoint_id)
+    REFERENCES contacts (endpoint_id)
 );
 
 CREATE TRIGGER IF NOT EXISTS delete_chats_for_deleted_contact

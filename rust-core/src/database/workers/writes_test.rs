@@ -41,9 +41,64 @@
 
 use anyhow::Result;
 use iroh_gossip::proto::TopicId;
+use rusqlite::Connection;
 
 use super::test_utils::*;
 use crate::network::{NwChat, NwChatMemberStatus};
+
+fn assert_ledger_matches_full_recompute(conn: &Connection, topic_id: &TopicId) -> Result<()> {
+    let rows = {
+        let mut statement = conn.prepare(
+            "SELECT seq, chain_hash, message_id
+             FROM messages
+             WHERE topic_id = ?1
+             ORDER BY sent_at ASC, endpoint_id ASC, message_id ASC",
+        )?;
+        statement
+            .query_map([topic_id.as_bytes()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut genesis_hasher = blake3::Hasher::new();
+    genesis_hasher.update(b"jg04-ledger-genesis-v1");
+    genesis_hasher.update(topic_id.as_bytes());
+    let mut previous_hash = *genesis_hasher.finalize().as_bytes();
+
+    for (index, (seq, stored_hash, message_id)) in rows.iter().enumerate() {
+        assert_eq!(*seq, index as i64);
+        let message_id: [u8; 32] = message_id.as_slice().try_into().unwrap();
+
+        let mut entry_hasher = blake3::Hasher::new();
+        entry_hasher.update(b"jg04-ledger-entry-v1");
+        entry_hasher.update(&previous_hash);
+        entry_hasher.update(&message_id);
+        previous_hash = *entry_hasher.finalize().as_bytes();
+
+        assert_eq!(stored_hash.as_slice(), previous_hash.as_slice());
+    }
+
+    Ok(())
+}
+
+fn ledger_snapshot(conn: &Connection, topic_id: &TopicId) -> Result<Vec<(i64, Vec<u8>, Vec<u8>)>> {
+    let mut statement = conn.prepare(
+        "SELECT seq, message_id, chain_hash
+         FROM messages
+         WHERE topic_id = ?1
+         ORDER BY seq ASC",
+    )?;
+    Ok(statement
+        .query_map([topic_id.as_bytes()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
 
 #[test]
 fn profile_write_is_one_time_and_conflicts_are_rejected() -> Result<()> {
@@ -242,21 +297,157 @@ fn signed_message_metadata_is_persisted_and_deduplicated() -> Result<()> {
     writer.add_nw_chat(chat.clone())?;
 
     let mut signed_message = message(chat.topic_id, alice.endpoint_id, "signed", 42);
-    signed_message.message_id = vec![9; 32];
-    signed_message.signature = vec![4; 64];
+    signed_message.message_id = [9; 32];
+    signed_message.signature = iroh::Signature::from_bytes(&[4; 64]);
 
     writer.add_nw_message(signed_message.clone())?;
 
     let mut duplicate_with_conflicting_body = signed_message;
     duplicate_with_conflicting_body.content = "different body for same ID".to_string();
+    duplicate_with_conflicting_body.sent_at = 0;
     writer.add_nw_message(duplicate_with_conflicting_body)?;
 
     let reader = reader_from(writer.conn);
     let stored = reader.get_nw_chat_messages(&chat.topic_id)?;
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].content, "signed");
-    assert_eq!(stored[0].message_id, vec![9; 32]);
-    assert_eq!(stored[0].signature, vec![4; 64]);
+    assert_eq!(stored[0].message_id, [9; 32]);
+    assert_eq!(stored[0].signature, iroh::Signature::from_bytes(&[4; 64]));
+    assert_ledger_matches_full_recompute(&reader.conn, &chat.topic_id)?;
+
+    Ok(())
+}
+
+#[test]
+fn message_write_rehashes_head_middle_and_tail_insertions() -> Result<()> {
+    let mut writer = new_writer();
+    let alice = contact(1, "Alice");
+    writer.add_nw_contact(alice.clone())?;
+    let chat = chat(35, vec![member(alice.clone(), NwChatMemberStatus::Joined)]);
+    writer.add_nw_chat(chat.clone())?;
+
+    // First write is an append, then exercise insertion before the head,
+    // another append, and a middle insertion.
+    writer.add_nw_message(message(chat.topic_id, alice.endpoint_id, "20", 20))?;
+    assert_ledger_matches_full_recompute(&writer.conn, &chat.topic_id)?;
+
+    writer.add_nw_message(message(chat.topic_id, alice.endpoint_id, "10", 10))?;
+    assert_ledger_matches_full_recompute(&writer.conn, &chat.topic_id)?;
+
+    writer.add_nw_message(message(chat.topic_id, alice.endpoint_id, "30", 30))?;
+    assert_ledger_matches_full_recompute(&writer.conn, &chat.topic_id)?;
+
+    writer.add_nw_message(message(chat.topic_id, alice.endpoint_id, "15", 15))?;
+    assert_ledger_matches_full_recompute(&writer.conn, &chat.topic_id)?;
+
+    let reader = reader_from(writer.conn);
+    let stored = reader.get_nw_chat_messages(&chat.topic_id)?;
+    assert_eq!(
+        stored
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["10", "15", "20", "30"]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn message_batch_is_atomic_deduplicated_and_rehashed_once_to_a_valid_ledger() -> Result<()> {
+    let mut writer = new_writer();
+    let alice = contact(37, "Alice");
+    let pending = contact(38, "Pending");
+    writer.add_nw_contact(alice.clone())?;
+    writer.add_nw_contact(pending.clone())?;
+    let chat = chat(
+        37,
+        vec![
+            member(alice.clone(), NwChatMemberStatus::Joined),
+            member(pending.clone(), NwChatMemberStatus::Pending),
+        ],
+    );
+    writer.add_nw_chat(chat.clone())?;
+
+    let first = message(chat.topic_id, alice.endpoint_id, "first", 20);
+    let second = message(chat.topic_id, alice.endpoint_id, "second", 10);
+    assert!(
+        writer
+            .add_nw_message_batch(
+                chat.topic_id,
+                vec![
+                    first.clone(),
+                    message(chat.topic_id, pending.endpoint_id, "reject batch", 5),
+                ],
+            )
+            .is_err()
+    );
+
+    let row_count: i64 = writer.conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE topic_id = ?1",
+        [chat.topic_id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        row_count, 0,
+        "failed batch must roll back every inserted row"
+    );
+
+    writer.add_nw_message(first.clone())?;
+    writer.add_nw_message_batch(
+        chat.topic_id,
+        vec![first.clone(), second.clone(), second.clone()],
+    )?;
+    assert_ledger_matches_full_recompute(&writer.conn, &chat.topic_id)?;
+
+    let reader = reader_from(writer.conn);
+    let stored = reader.get_nw_chat_messages(&chat.topic_id)?;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].content, "second");
+    assert_eq!(stored[1].content, "first");
+
+    Ok(())
+}
+
+#[test]
+fn same_messages_inserted_in_different_orders_produce_identical_ledgers() -> Result<()> {
+    let alice = contact(1, "Alice");
+    let bob = contact(2, "Bob");
+    let chat = chat(
+        36,
+        vec![
+            member(alice.clone(), NwChatMemberStatus::Joined),
+            member(bob.clone(), NwChatMemberStatus::Joined),
+        ],
+    );
+    let messages = vec![
+        message(chat.topic_id, alice.endpoint_id, "one", 7),
+        message(chat.topic_id, bob.endpoint_id, "two", 7),
+        message(chat.topic_id, alice.endpoint_id, "three", 2),
+        message(chat.topic_id, bob.endpoint_id, "four", 11),
+    ];
+
+    let mut forward = new_writer();
+    let mut reverse = new_writer();
+    for writer in [&mut forward, &mut reverse] {
+        writer.add_nw_contact(alice.clone())?;
+        writer.add_nw_contact(bob.clone())?;
+        writer.add_nw_chat(chat.clone())?;
+    }
+
+    for message in &messages {
+        forward.add_nw_message(message.clone())?;
+    }
+    for message in messages.iter().rev() {
+        reverse.add_nw_message(message.clone())?;
+    }
+
+    assert_ledger_matches_full_recompute(&forward.conn, &chat.topic_id)?;
+    assert_ledger_matches_full_recompute(&reverse.conn, &chat.topic_id)?;
+    assert_eq!(
+        ledger_snapshot(&forward.conn, &chat.topic_id)?,
+        ledger_snapshot(&reverse.conn, &chat.topic_id)?
+    );
 
     Ok(())
 }
@@ -283,7 +474,7 @@ fn message_write_rejects_content_over_gossip_limit() -> Result<()> {
         &"x".repeat(crate::network::MAX_CHAT_MESSAGE_CONTENT_BYTES + 1),
         42,
     );
-    oversized.signature = vec![0; 64];
+    oversized.signature = iroh::Signature::from_bytes(&[0; 64]);
 
     assert!(writer.add_nw_message(oversized).is_err());
 

@@ -3,12 +3,33 @@
 use crate::database::client::DbClient;
 use crate::database::manager::DbManager;
 use crate::ffi_error::FfiError;
-use crate::network::{NwChat, NwChatMember, NwChatMemberStatus, NwContact};
+use crate::network::{
+    MessageDraft, NwChat, NwChatMember, NwChatMemberStatus, NwContact, NwMessage, sign_message,
+};
+use anyhow::Result as AnyhowResult;
 use iroh::EndpointId;
+use iroh::SecretKey;
 use iroh_gossip::TopicId;
 use std::result::Result;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
+
+#[doc(hidden)]
+pub fn signed_message_for_test(
+    secret_key: &SecretKey,
+    topic_id: TopicId,
+    content: String,
+    sent_at: u64,
+) -> AnyhowResult<NwMessage> {
+    sign_message(
+        secret_key,
+        topic_id,
+        MessageDraft {
+            content,
+            sent_at: i64::try_from(sent_at)?,
+        },
+    )
+}
 
 #[uniffi::export]
 pub fn add_sample_messages(db_path_string: String) -> Result<(), FfiError> {

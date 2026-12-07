@@ -16,7 +16,10 @@
 //! This may be over-engineering, but it's done now.
 
 use rusqlite::Connection;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use tokio::sync::mpsc;
+
+use crate::network::NwChatMemberStatus;
 
 mod nw_reads;
 mod ui_reads;
@@ -28,8 +31,26 @@ mod nw_reads_test;
 mod ui_reads_test;
 #[cfg(test)]
 mod writes_test;
-
 use super::client::{ReadRequest, WriteRequest};
+
+impl FromSql for NwChatMemberStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let value = i32::column_result(value)?;
+        if value == Self::Pending as i32 {
+            Ok(Self::Pending)
+        } else if value == Self::Joined as i32 {
+            Ok(Self::Joined)
+        } else {
+            Err(FromSqlError::OutOfRange(i64::from(value)))
+        }
+    }
+}
+
+impl ToSql for NwChatMemberStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(*self as i32))
+    }
+}
 
 pub struct DbReader {
     rx: mpsc::Receiver<ReadRequest>,
@@ -50,7 +71,6 @@ impl DbReader {
     }
 
     pub fn request_loop(mut self) {
-
         while let Some(request) = self.rx.blocking_recv() {
             // Dispatch is generated in super::client.rs using macros from super::macros.rs.
             // It is effectively just a match statement that matches the request enum to
@@ -69,7 +89,6 @@ impl DbWriter {
     }
 
     pub fn request_loop(mut self) {
-
         while let Some(request) = self.rx.blocking_recv() {
             self.dispatch(request);
         }
@@ -144,21 +163,20 @@ pub(super) mod test_utils {
 
     pub(super) fn message(
         topic_id: TopicId,
-        endpoint_id: EndpointId,
+        author: EndpointId,
         content: &str,
         sent_at: i64,
     ) -> NwMessage {
         NwMessage {
             topic_id,
-            endpoint_id,
+            author,
             content: content.to_string(),
             sent_at,
-            message_id: blake3::hash(
-                format!("{topic_id}:{endpoint_id}:{content}:{sent_at}").as_bytes(),
+            message_id: *blake3::hash(
+                format!("{topic_id}:{author}:{content}:{sent_at}").as_bytes(),
             )
-            .as_bytes()
-            .to_vec(),
-            signature: vec![0; 64],
+            .as_bytes(),
+            signature: iroh::Signature::from_bytes(&[0; 64]),
         }
     }
 

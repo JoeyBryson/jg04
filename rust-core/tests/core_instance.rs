@@ -57,7 +57,7 @@ fn has_both_test_messages(messages: &[rust_api::ui::UiMessage]) -> bool {
 }
 
 #[test]
-fn two_nodes_create_a_chat_and_exchange_messages() -> Result<()> {
+fn two_nodes_exchange_messages_and_recover_after_network_core_restart() -> Result<()> {
     ensure_ui_listener_registered();
 
     let _ = tracing_subscriber::fmt()
@@ -74,12 +74,30 @@ fn two_nodes_create_a_chat_and_exchange_messages() -> Result<()> {
     tracing::info!("starting two-node chat exchange");
 
     tracing::debug!("starting local test network");
-    let network = TestNetwork::spawn()?;
+    let mut network = TestNetwork::spawn()?;
 
-    let alice = network.spawn_node("Alice")?;
+    let mut alice = network.spawn_node("Alice")?;
 
-    let bob = network.spawn_node("Bob")?;
+    let mut bob = network.spawn_node("Bob")?;
     tracing::info!("both peers are online");
+
+    alice.peer_span.in_scope(|| {
+        wait_until("relay and address status", Duration::from_secs(15), || {
+            let status = alice.nw_core.network_status();
+            Ok(status.relay.is_some_and(|relay| relay.connected)
+                && status.relay_address_count >= 1
+                && status.direct_address_count >= 1)
+        })
+    })?;
+
+    bob.peer_span.in_scope(|| {
+        wait_until("relay and address status", Duration::from_secs(15), || {
+            let status = bob.nw_core.network_status();
+            Ok(status.relay.is_some_and(|relay| relay.connected)
+                && status.relay_address_count >= 1
+                && status.direct_address_count >= 1)
+        })
+    })?;
 
     let alice_contact = alice.db_client.get_nw_profile_sync()?.contact;
     let bob_contact = bob.db_client.get_nw_profile_sync()?.contact;
@@ -98,6 +116,12 @@ fn two_nodes_create_a_chat_and_exchange_messages() -> Result<()> {
         .nw_core
         .create_chat(vec![bob_member], Some("Alice & Bob".to_string()))?;
 
+    alice.peer_span.in_scope(|| {
+        wait_until("gossip session published", Duration::from_secs(5), || {
+            Ok(alice.nw_core.network_status().gossip_session_count == 1)
+        })
+    })?;
+
     let topic_id = parse_topic_id(&chat_id)?;
 
     tracing::info!(topic_id = %&chat_id[..10], "chat created; waiting for both peers");
@@ -113,6 +137,12 @@ fn two_nodes_create_a_chat_and_exchange_messages() -> Result<()> {
         wait_until("received chat", Duration::from_secs(15), || {
             let chats = bob.db_client.get_nw_chats_sync()?;
             Ok(chats.iter().any(|c| c.topic_id.to_string() == chat_id))
+        })
+    })?;
+
+    bob.peer_span.in_scope(|| {
+        wait_until("gossip session published", Duration::from_secs(5), || {
+            Ok(bob.nw_core.network_status().gossip_session_count == 1)
         })
     })?;
 
@@ -174,6 +204,70 @@ fn two_nodes_create_a_chat_and_exchange_messages() -> Result<()> {
     assert!(bob_messages.iter().any(|m| m.content == "hello from bob"));
 
     tracing::info!("both peers received both messages");
+
+    bob.nw_core.shutdown();
+    alice
+        .nw_core
+        .send_message("queued while bob offline".to_string(), topic_id)?;
+
+    let mut restarted_bob = bob
+        .peer_span
+        .in_scope(|| network.spawn_core(bob.db_client.clone()))?;
+
+    bob.peer_span.in_scope(|| {
+        wait_until(
+            "restarted relay and address status",
+            Duration::from_secs(15),
+            || {
+                let status = restarted_bob.network_status();
+                Ok(status.relay.is_some_and(|relay| relay.connected)
+                    && status.relay_address_count >= 1
+                    && status.direct_address_count >= 1)
+            },
+        )
+    })?;
+
+    alice.nw_core.notify_network_change();
+    restarted_bob.notify_network_change();
+
+    bob.peer_span.in_scope(|| {
+        wait_until("recovered queued message", Duration::from_secs(15), || {
+            let messages = bob.db_client.get_ui_chat_messages(chat_id.clone())?;
+            Ok(messages
+                .iter()
+                .any(|message| message.content == "queued while bob offline"))
+        })
+    })?;
+
+    tracing::info!("queued message reconciled after peer network recovery");
+
+    network.shutdown_relay();
+    alice.peer_span.in_scope(|| {
+        wait_until("relay disconnected", Duration::from_secs(15), || {
+            Ok(alice
+                .nw_core
+                .network_status()
+                .relay
+                .is_some_and(|relay| !relay.connected))
+        })
+    })?;
+    bob.peer_span.in_scope(|| {
+        wait_until("relay disconnected", Duration::from_secs(15), || {
+            Ok(restarted_bob
+                .network_status()
+                .relay
+                .is_some_and(|relay| !relay.connected))
+        })
+    })?;
+
+    restarted_bob.shutdown();
+
+    alice.nw_core.shutdown();
+    assert_eq!(
+        alice.nw_core.network_status().gossip_session_count,
+        0,
+        "normal shutdown should clear the active session count"
+    );
 
     Ok(())
 }

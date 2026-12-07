@@ -6,8 +6,9 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
 use super::{ControlRequest, ControlResponse};
+use crate::network::chat::ChatSessionsHandle;
 use crate::network::persistence::{InviteStore, PendingChatInvite};
-use crate::network::{CONTROL_ALPN, short_topic_id};
+use crate::network::{CONTROL_ALPN, short_endpoint_id, short_topic_id};
 
 #[derive(Clone, Debug)]
 /// Cloneable command handle for the actor that delivers pending chat invites.
@@ -17,6 +18,7 @@ pub struct ChatInvitesHandle {
 
 struct ChatInviteActor {
     router: Router,
+    chat_sessions: ChatSessionsHandle,
 }
 
 enum ChatInviteCommand {
@@ -25,12 +27,19 @@ enum ChatInviteCommand {
 }
 
 impl ChatInvitesHandle {
-    pub(in crate::network) async fn spawn(router: Router, store: InviteStore) -> Result<Self> {
+    pub(in crate::network) async fn spawn(
+        router: Router,
+        store: InviteStore,
+        chat_sessions: ChatSessionsHandle,
+    ) -> Result<Self> {
         let (sender, mut receiver) = mpsc::channel(8);
 
         tokio::spawn(
             async move {
-                let actor = ChatInviteActor { router };
+                let actor = ChatInviteActor {
+                    router,
+                    chat_sessions,
+                };
 
                 let mut interval = tokio::time::interval_at(
                     tokio::time::Instant::now() + Duration::from_secs(5),
@@ -118,6 +127,18 @@ impl ChatInviteActor {
                         .await?;
 
                     tracing::debug!(topic_id = %short_topic_id(&invite.chat.topic_id), member = %short_endpoint_id(&invite.contact.endpoint_id), "marked member joined");
+
+                    if let Err(error) = self
+                        .chat_sessions
+                        .request_refresh_peers(Some(invite.chat.topic_id))
+                        .await
+                    {
+                        tracing::warn!(
+                            topic_id = %short_topic_id(&invite.chat.topic_id),
+                            %error,
+                            "accepted invite member could not be added to the live gossip session"
+                        );
+                    }
                 }
 
                 Err(error) => {
@@ -180,9 +201,4 @@ async fn send_chat_invite(router: &Router, invite: &PendingChatInvite) -> Result
     .map_err(|_| anyhow::anyhow!("timed out waiting for chat invite acceptance"))??;
 
     Ok(())
-}
-
-fn short_endpoint_id(endpoint_id: &impl std::fmt::Display) -> String {
-    let id = endpoint_id.to_string();
-    id[..10].to_owned()
 }

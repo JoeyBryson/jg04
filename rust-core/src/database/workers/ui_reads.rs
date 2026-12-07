@@ -59,7 +59,7 @@ impl DbReader {
              FROM messages m
              LEFT JOIN contacts c ON m.endpoint_id = c.endpoint_id
              WHERE m.topic_id = ?1
-             ORDER BY m.sent_at DESC, m.endpoint_id DESC, m.message_id DESC
+             ORDER BY m.seq DESC
              LIMIT 1",
         )?;
 
@@ -140,7 +140,7 @@ impl DbReader {
              FROM messages m
              LEFT JOIN contacts c ON m.endpoint_id = c.endpoint_id
              WHERE m.topic_id = ?1
-             ORDER BY m.sent_at ASC, m.endpoint_id ASC, m.message_id ASC",
+             ORDER BY m.seq ASC",
         )?;
 
         let rows = stmt.query_map([topic_id], |row| {

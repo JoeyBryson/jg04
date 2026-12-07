@@ -6,7 +6,7 @@ use iroh_gossip::proto::TopicId;
 use crate::database::client::DbClient;
 use crate::ffi_error::FfiError;
 use crate::network::NwChatMemberStatus::Pending;
-use crate::network::{NwChatMember, NwContact};
+use crate::network::{NetworkStatusListener, NwChatMember, NwContact};
 use crate::ui::UiContact;
 
 use super::core::NwCore;
@@ -50,6 +50,17 @@ impl NwCoreInterface {
 
         let topic_id = TopicId::from_bytes(topic_id_bytes);
         self.core.send_message(content, topic_id)
+    }
+
+    pub fn notify_network_change(&self) {
+        self.core.notify_network_change();
+    }
+
+    pub fn register_network_status_listener(
+        &self,
+        listener: Box<dyn NetworkStatusListener>,
+    ) -> Result<(), FfiError> {
+        self.core.register_network_status_listener(listener)
     }
 }
 

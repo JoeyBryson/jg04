@@ -3,8 +3,11 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use crate::database::macros::db_requests;
-use crate::network::{NwChat, NwChatMember, NwContact, NwMessage, NwProfile};
+use crate::database::db_requests;
+use crate::network::{
+    NwChainSample, NwChat, NwChatMember, NwContact, NwLedgerHead, NwMessage, NwProfile,
+    NwSequencedMessage,
+};
 use crate::notifications::UiEvent::{ChatDataChanged, ChatHeadersChanged, ContactsChanged};
 use crate::ui::{UiChatData, UiChatHeader, UiContact, UiMessage, UiProfile};
 use iroh::EndpointId;
@@ -131,6 +134,9 @@ db_requests! {
         GetNwChatMembers(topic_id: TopicId) -> Vec<NwChatMember> => get_nw_chat_members { async get_nw_chat_members };
         GetNwChat(topic_id: TopicId) -> NwChat => get_nw_chat { async get_nw_chat };
         GetNwChatMessages(topic_id: TopicId) -> Vec<NwMessage> => get_nw_chat_messages { async get_nw_chat_messages };
+        GetNwChatLedgerHead(topic_id: TopicId) -> NwLedgerHead => get_nw_chat_ledger_head { async get_nw_chat_ledger_head };
+        GetNwChatChainSamples(topic_id: TopicId, seqs: Vec<u64>) -> Vec<NwChainSample> => get_nw_chat_chain_samples { async get_nw_chat_chain_samples };
+        GetNwChatMessageRange(topic_id: TopicId, start_seq: u64, limit: u64) -> Vec<NwSequencedMessage> => get_nw_chat_message_range { async get_nw_chat_message_range };
         GetNwMessages() -> Vec<NwMessage> => get_nw_messages { async get_nw_messages };
         GetNwContact(endpoint_id: EndpointId) -> NwContact => get_nw_contact { async get_nw_contact };
     }
@@ -138,6 +144,8 @@ db_requests! {
         SetNwProfile(profile: NwProfile) -> () => set_nw_profile { sync set_profile } emits [];
         AddNwMessage(message: NwMessage) -> () => add_nw_message { async add_nw_message }
             emits [ChatDataChanged { topic_id: hex::encode(message.topic_id) }, ChatHeadersChanged];
+        AddNwMessageBatch(topic_id: TopicId, messages: Vec<NwMessage>) -> () => add_nw_message_batch { async add_nw_message_batch }
+            emits [ChatDataChanged { topic_id: hex::encode(topic_id) }, ChatHeadersChanged];
         AddNwContact(contact: NwContact) -> () => add_nw_contact { async add_nw_contact, sync add_nw_contact_sync }
             emits [ContactsChanged];
         AddNwChat(chat: NwChat) -> () => add_nw_chat { async add_nw_chat, sync add_nw_chat_sync }

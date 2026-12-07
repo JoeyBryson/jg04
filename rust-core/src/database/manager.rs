@@ -84,7 +84,7 @@ impl DbManager {
         Ok(())
     }
 
-    pub(crate) fn spawn_workers(
+    fn spawn_workers(
         db_path: &PathBuf,
     ) -> (
         mpsc::Sender<ReadRequest>,
@@ -141,7 +141,6 @@ impl DbManager {
 impl DbManager {
     #[uniffi::constructor]
     pub fn spawn(db_path_string: String) -> Result<Self, FfiError> {
-        
         (move || -> anyhow::Result<Self> {
             let db_path = PathBuf::from_str(&db_path_string)?;
 

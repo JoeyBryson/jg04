@@ -19,7 +19,7 @@ use rust_api::network::{NwContact, NwCore, NwProfile};
 pub struct TestNetwork {
     relay_map: RelayMap,
     dns_pkarr: DnsPkarrServer,
-    _relay_server: iroh_relay::server::Server,
+    relay_server: Option<iroh_relay::server::Server>,
 
     _runtime: Runtime,
 }
@@ -41,15 +41,24 @@ impl TestNetwork {
         Ok(Self {
             relay_map,
             dns_pkarr,
-            _relay_server: relay_server,
+            relay_server: Some(relay_server),
             _runtime: runtime,
         })
     }
 
     /// Spawns a node with a fresh temporary database and a freshly generated identity.
     pub fn spawn_node(&self, name: impl Into<String>) -> Result<TestNode> {
+        self.spawn_node_with_key(name, SecretKey::generate(), Vec::new())
+    }
+
+    /// Spawns a node with a supplied identity and contacts installed before its network starts.
+    pub fn spawn_node_with_key(
+        &self,
+        name: impl Into<String>,
+        secret_key: SecretKey,
+        contacts: Vec<NwContact>,
+    ) -> Result<TestNode> {
         let name = name.into();
-        let secret_key = SecretKey::generate();
         let profile = NwProfile {
             contact: NwContact {
                 name: name.clone(),
@@ -64,6 +73,9 @@ impl TestNetwork {
             let (db_manager, temp_dir) = spawn_test_db_manager()?;
             let db_client = db_manager.spawn_client_raw();
             db_client.set_profile(profile)?;
+            for contact in contacts {
+                db_client.add_nw_contact_sync(contact)?;
+            }
 
             let preset = LocalNetworkPreset {
                 dns_pkarr: &self.dns_pkarr,
@@ -104,6 +116,25 @@ impl TestNetwork {
             gossip,
             router,
         })
+    }
+
+    pub fn spawn_core(&self, db_client: DbClient) -> Result<NwCore> {
+        let preset = LocalNetworkPreset {
+            dns_pkarr: &self.dns_pkarr,
+            relay_map: self.relay_map.clone(),
+        };
+
+        Ok(NwCore::spawn(db_client, preset)?)
+    }
+
+    pub fn shutdown_relay(&mut self) {
+        if let Some(server) = self.relay_server.take() {
+            self._runtime.block_on(async move {
+                if let Err(error) = server.shutdown().await {
+                    tracing::warn!(%error, "relay server shutdown failed");
+                }
+            });
+        }
     }
 }
 
@@ -146,7 +177,7 @@ pub struct TestNode {
     _temp_dir: TempDir,
 }
 
-fn spawn_test_db_manager() -> Result<(DbManager, TempDir)> {
+pub fn spawn_test_db_manager() -> Result<(DbManager, TempDir)> {
     let temp_dir = tempfile::tempdir()?;
     let db_path = temp_dir.path().join("app.db");
 

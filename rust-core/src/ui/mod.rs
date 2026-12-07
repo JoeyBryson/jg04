@@ -25,6 +25,20 @@ pub struct UiProfile {
     pub endpoint_id: String,
 }
 
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct UiRelayStatus {
+    pub url: String,
+    pub connected: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct UiNetworkStatus {
+    pub relay: Option<UiRelayStatus>,
+    pub relay_address_count: u32,
+    pub direct_address_count: u32,
+    pub gossip_session_count: u32,
+}
+
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct UiContact {
     pub name: String,

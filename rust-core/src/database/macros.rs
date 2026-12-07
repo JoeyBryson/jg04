@@ -109,7 +109,7 @@ macro_rules! db_read_method_body {
 // }
 macro_rules! db_read_mode {
     (ffi_sync, $($arguments:tt)*) => {
-        crate::database::macros::db_read_method_body!(
+        crate::database::db_read_method_body!(
             {#[uniffi::export]},
             {},
             send_read_request_sync,
@@ -120,7 +120,7 @@ macro_rules! db_read_mode {
     };
 
     (ffi_async, $($arguments:tt)*) => {
-        crate::database::macros::db_read_method_body!(
+        crate::database::db_read_method_body!(
             {#[uniffi::export]},
             {async},
             send_read_request_async,
@@ -131,7 +131,7 @@ macro_rules! db_read_mode {
     };
 
     (sync, $($arguments:tt)*) => {
-        crate::database::macros::db_read_method_body!(
+        crate::database::db_read_method_body!(
             {},
             {},
             send_read_request_sync,
@@ -142,7 +142,7 @@ macro_rules! db_read_mode {
     };
 
     (async, $($arguments:tt)*) => {
-        crate::database::macros::db_read_method_body!(
+        crate::database::db_read_method_body!(
             {},
             {async},
             send_read_request_async,
@@ -275,7 +275,7 @@ macro_rules! db_write_method_body {
 // }
 macro_rules! db_write_mode {
     (ffi_sync, $($arguments:tt)*) => {
-        crate::database::macros::db_write_method_body!(
+        crate::database::db_write_method_body!(
             {#[uniffi::export]},
             {},
             send_write_request_sync,
@@ -286,7 +286,7 @@ macro_rules! db_write_mode {
     };
 
     (ffi_async, $($arguments:tt)*) => {
-        crate::database::macros::db_write_method_body!(
+        crate::database::db_write_method_body!(
             {#[uniffi::export]},
             {async},
             send_write_request_async,
@@ -297,7 +297,7 @@ macro_rules! db_write_mode {
     };
 
     (sync, $($arguments:tt)*) => {
-        crate::database::macros::db_write_method_body!(
+        crate::database::db_write_method_body!(
             {},
             {},
             send_write_request_sync,
@@ -308,7 +308,7 @@ macro_rules! db_write_mode {
     };
 
     (async, $($arguments:tt)*) => {
-        crate::database::macros::db_write_method_body!(
+        crate::database::db_write_method_body!(
             {},
             {async},
             send_write_request_async,
@@ -356,7 +356,7 @@ macro_rules! db_read_modes {
         $mode:ident $client_method:ident
         $(, $($remaining_modes:tt)*)?
     ) => {
-        crate::database::macros::db_read_mode!(
+        crate::database::db_read_mode!(
             $mode,
             $request_variant,
             $client_method,
@@ -365,7 +365,7 @@ macro_rules! db_read_modes {
         );
 
         $(
-            crate::database::macros::db_read_modes!(
+            crate::database::db_read_modes!(
                 $request_variant,
                 $return_type,
                 $fields,
@@ -416,7 +416,7 @@ macro_rules! db_write_modes {
         $mode:ident $client_method:ident
         $(, $($remaining_modes:tt)*)?
     ) => {
-        crate::database::macros::db_write_mode!(
+        crate::database::db_write_mode!(
             $mode,
             $request_variant,
             $client_method,
@@ -426,7 +426,7 @@ macro_rules! db_write_modes {
         );
 
         $(
-            crate::database::macros::db_write_modes!(
+            crate::database::db_write_modes!(
                 $request_variant,
                 $return_type,
                 $fields,
@@ -622,7 +622,7 @@ macro_rules! db_requests {
 
         // Generate the requested DbClient methods for each execution mode.
         $(
-            crate::database::macros::db_read_modes!(
+            crate::database::db_read_modes!(
                 $read_request_variant,
                 $read_return_type,
                 ($($read_field_name: $read_field_type),*),
@@ -631,7 +631,7 @@ macro_rules! db_requests {
         )*
 
         $(
-            crate::database::macros::db_write_modes!(
+            crate::database::db_write_modes!(
                 $write_request_variant,
                 $write_return_type,
                 ($($write_field_name: $write_field_type),*),
@@ -642,10 +642,10 @@ macro_rules! db_requests {
     };
 }
 
-pub(crate) use db_read_method_body;
-pub(crate) use db_read_mode;
-pub(crate) use db_read_modes;
-pub(crate) use db_requests;
-pub(crate) use db_write_method_body;
-pub(crate) use db_write_mode;
-pub(crate) use db_write_modes;
+pub(super) use db_read_method_body;
+pub(super) use db_read_mode;
+pub(super) use db_read_modes;
+pub(super) use db_requests;
+pub(super) use db_write_method_body;
+pub(super) use db_write_mode;
+pub(super) use db_write_modes;

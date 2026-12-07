@@ -86,7 +86,7 @@ impl DbClient {
 
         let sent_at = 1779490800000i64 + 60000 * ((time as i64) + 300);
 
-        let endpoint_id = if time % 3 == 0 {
+        let author = if time % 3 == 0 {
             profile.contact.endpoint_id
         } else if time % 2 == 0 {
             alice.endpoint_id
@@ -96,15 +96,14 @@ impl DbClient {
 
         let message = NwMessage {
             topic_id,
-            endpoint_id,
+            author,
             content: format!("Sample message {}", 300 + time + 1),
             sent_at,
-            message_id: blake3::hash(
-                format!("{topic_id}:{endpoint_id}:sample:{time}:{sent_at}").as_bytes(),
+            message_id: *blake3::hash(
+                format!("{topic_id}:{author}:sample:{time}:{sent_at}").as_bytes(),
             )
-            .as_bytes()
-            .to_vec(),
-            signature: vec![0; 64],
+            .as_bytes(),
+            signature: iroh::Signature::from_bytes(&[0; 64]),
         };
 
         self.add_nw_message(message).await?;
@@ -202,7 +201,7 @@ impl DbClient {
                     + (chat_index as i64 * 1_000_000)
                     + (message_index as i64 * 60_000);
 
-                let endpoint_id = if message_index % 3 == 0 {
+                let author = if message_index % 3 == 0 {
                     profile.contact.endpoint_id
                 } else {
                     members[message_index as usize % members.len()]
@@ -212,15 +211,14 @@ impl DbClient {
 
                 let message = NwMessage {
                     topic_id,
-                    endpoint_id,
+                    author,
                     content: format!("Sample message {}", message_index + 1),
                     sent_at,
-                    message_id: blake3::hash(
-                        format!("{topic_id}:{endpoint_id}:{message_index}:{sent_at}").as_bytes(),
+                    message_id: *blake3::hash(
+                        format!("{topic_id}:{author}:{message_index}:{sent_at}").as_bytes(),
                     )
-                    .as_bytes()
-                    .to_vec(),
-                    signature: vec![0; 64],
+                    .as_bytes(),
+                    signature: iroh::Signature::from_bytes(&[0; 64]),
                 };
 
                 self.add_nw_message(message).await?;
