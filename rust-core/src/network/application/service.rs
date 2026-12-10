@@ -12,7 +12,7 @@ use crate::network::MessageDraft;
 use crate::network::chat::ChatSessionsHandle;
 use crate::network::control::{ChatInvitesHandle, ControlProtocol};
 use crate::network::persistence::{InviteStore, SessionManagerStore, SyncStore};
-use crate::network::status::{NetworkStatusHandle, NetworkStatusListener};
+use crate::network::status::{NwStatusHandle, NetworkStatusListener};
 use crate::network::sync::{SyncHandle, SyncInitiator, SyncProtocol};
 use crate::network::{CONTROL_ALPN, GOSSIP_MAX_MESSAGE_SIZE, NwChatMember, SYNC_ALPN};
 use crate::ui::UiNetworkStatus;
@@ -24,7 +24,7 @@ pub(in crate::network) struct NwService {
     chat_sessions: ChatSessionsHandle,
     chat_invites: ChatInvitesHandle,
     sync_scheduler: SyncHandle,
-    status: NetworkStatusHandle,
+    status: NwStatusHandle,
 }
 
 impl NwService {
@@ -44,7 +44,7 @@ impl NwService {
             .bind()
             .await?;
 
-        let status = NetworkStatusHandle::spawn(endpoint.clone());
+        let status = NwStatusHandle::spawn(endpoint.clone());
 
         let gossip = Gossip::builder()
             .max_message_size(GOSSIP_MAX_MESSAGE_SIZE)

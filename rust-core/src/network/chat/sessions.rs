@@ -9,7 +9,7 @@ use tracing::Instrument;
 use super::session::ChatSession;
 use crate::network::MessageDraft;
 use crate::network::persistence::SessionManagerStore;
-use crate::network::status::NetworkStatusHandle;
+use crate::network::status::NwStatusHandle;
 use crate::network::sync::SyncHandle;
 use crate::network::{NwChat, NwChatMember, NwChatMemberStatus, short_topic_id};
 
@@ -48,7 +48,7 @@ impl ChatSessionsHandle {
         gossip: Gossip,
         store: SessionManagerStore,
         sync_scheduler: SyncHandle,
-        status: NetworkStatusHandle,
+        status: NwStatusHandle,
     ) -> Result<Self> {
         let (sender, receiver) = mpsc::channel(32);
 
@@ -157,7 +157,7 @@ impl ChatSessionsHandle {
         store: &SessionManagerStore,
         gossip: &Gossip,
         sync_scheduler: &SyncHandle,
-        status: &NetworkStatusHandle,
+        status: &NwStatusHandle,
     ) -> Result<()> {
         if sessions.contains_key(&chat.topic_id) {
             return Ok(());
@@ -190,7 +190,7 @@ impl ChatSessionsHandle {
         store: &SessionManagerStore,
         gossip: &Gossip,
         sync_scheduler: SyncHandle,
-        status: &NetworkStatusHandle,
+        status: &NwStatusHandle,
     ) -> Result<()> {
         let topic_id = chat.topic_id;
 
@@ -215,7 +215,7 @@ impl ChatSessionsHandle {
         gossip: Gossip,
         store: SessionManagerStore,
         sync_scheduler: SyncHandle,
-        status: NetworkStatusHandle,
+        status: NwStatusHandle,
     ) {
         let mut network_status = status.subscribe();
         let mut previous_connectivity = connectivity_snapshot(&network_status.borrow());
@@ -358,7 +358,7 @@ impl ChatSessionsHandle {
         store: &SessionManagerStore,
         gossip: &Gossip,
         sync_scheduler: &SyncHandle,
-        status: &NetworkStatusHandle,
+        status: &NwStatusHandle,
     ) -> Result<TopicId> {
         members.push(NwChatMember {
             contact: store.profile().contact.clone(),
@@ -388,7 +388,7 @@ struct ConnectivitySnapshot {
 }
 
 fn connectivity_snapshot(status: &crate::ui::UiNetworkStatus) -> ConnectivitySnapshot {
-    let relay_connected = status.relay.as_ref().is_some_and(|relay| relay.connected);
+    let relay_connected = status.home_relay_connected;
     ConnectivitySnapshot {
         relay_connected,
         relay_addresses: status.relay_address_count,
@@ -407,7 +407,7 @@ fn should_refresh_peers(previous: ConnectivitySnapshot, current: ConnectivitySna
         || (previous.relay_connected && current.relay_connected && address_set_changed)
 }
 
-async fn publish_session_count(status: &NetworkStatusHandle, count: usize) {
+async fn publish_session_count(status: &NwStatusHandle, count: usize) {
     let count = match u32::try_from(count) {
         Ok(count) => count,
         Err(error) => {
@@ -474,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_publication_failure_is_non_fatal() -> Result<()> {
-        let status = NetworkStatusHandle::spawn_without_endpoint();
+        let status = NwStatusHandle::spawn_without_endpoint();
         status.shutdown().await?;
 
         publish_session_count(&status, 1).await;
@@ -514,7 +514,7 @@ mod tests {
             let gossip = Gossip::builder().spawn(endpoint.clone());
             let sync_scheduler =
                 SyncHandle::spawn(SyncInitiator::new(endpoint, SyncStore::new(client.clone())));
-            let status = NetworkStatusHandle::spawn_without_endpoint();
+            let status = NwStatusHandle::spawn_without_endpoint();
             let sessions = ChatSessionsHandle::spawn(
                 gossip.clone(),
                 SessionManagerStore::new(client).await?,

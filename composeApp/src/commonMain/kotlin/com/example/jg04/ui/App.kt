@@ -130,18 +130,10 @@ private fun NetworkOverlayState.toOverlayText(): String = when (this) {
     NetworkOverlayState.Starting -> "Network Core: Starting"
     NetworkOverlayState.Failed -> "Network Core: Failed"
     is NetworkOverlayState.Running -> buildString {
-        val relay = status.relay
         appendLine("Network Core: Running")
         appendLine(
-            "Relay: " + when {
-                relay == null -> "Waiting"
-                relay.connected -> "Connected"
-                else -> "Disconnected"
-            }
+            "Relay: " + if (status.homeRelayConnected) "Connected" else "Disconnected"
         )
-        relay?.let {
-            appendLine("URL: ${it.url}")
-        }
         appendLine(
             "Addresses: ${status.relayAddressCount} relay / " +
                 "${status.directAddressCount} direct"

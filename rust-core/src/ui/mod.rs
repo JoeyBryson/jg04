@@ -26,14 +26,8 @@ pub struct UiProfile {
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
-pub struct UiRelayStatus {
-    pub url: String,
-    pub connected: bool,
-}
-
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct UiNetworkStatus {
-    pub relay: Option<UiRelayStatus>,
+    pub home_relay_connected: bool,
     pub relay_address_count: u32,
     pub direct_address_count: u32,
     pub gossip_session_count: u32,

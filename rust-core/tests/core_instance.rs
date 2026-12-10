@@ -84,7 +84,7 @@ fn two_nodes_exchange_messages_and_recover_after_network_core_restart() -> Resul
     alice.peer_span.in_scope(|| {
         wait_until("relay and address status", Duration::from_secs(15), || {
             let status = alice.nw_core.network_status();
-            Ok(status.relay.is_some_and(|relay| relay.connected)
+            Ok(status.home_relay_connected
                 && status.relay_address_count >= 1
                 && status.direct_address_count >= 1)
         })
@@ -93,7 +93,7 @@ fn two_nodes_exchange_messages_and_recover_after_network_core_restart() -> Resul
     bob.peer_span.in_scope(|| {
         wait_until("relay and address status", Duration::from_secs(15), || {
             let status = bob.nw_core.network_status();
-            Ok(status.relay.is_some_and(|relay| relay.connected)
+            Ok(status.home_relay_connected
                 && status.relay_address_count >= 1
                 && status.direct_address_count >= 1)
         })
@@ -220,7 +220,7 @@ fn two_nodes_exchange_messages_and_recover_after_network_core_restart() -> Resul
             Duration::from_secs(15),
             || {
                 let status = restarted_bob.network_status();
-                Ok(status.relay.is_some_and(|relay| relay.connected)
+                Ok(status.home_relay_connected
                     && status.relay_address_count >= 1
                     && status.direct_address_count >= 1)
             },
@@ -244,19 +244,12 @@ fn two_nodes_exchange_messages_and_recover_after_network_core_restart() -> Resul
     network.shutdown_relay();
     alice.peer_span.in_scope(|| {
         wait_until("relay disconnected", Duration::from_secs(15), || {
-            Ok(alice
-                .nw_core
-                .network_status()
-                .relay
-                .is_some_and(|relay| !relay.connected))
+            Ok(!alice.nw_core.network_status().home_relay_connected)
         })
     })?;
     bob.peer_span.in_scope(|| {
         wait_until("relay disconnected", Duration::from_secs(15), || {
-            Ok(restarted_bob
-                .network_status()
-                .relay
-                .is_some_and(|relay| !relay.connected))
+            Ok(!restarted_bob.network_status().home_relay_connected)
         })
     })?;
 
