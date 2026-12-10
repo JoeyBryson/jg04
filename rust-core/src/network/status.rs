@@ -1,11 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use futures_lite::StreamExt;
 use iroh::{Endpoint, Watcher};
 use tokio::sync::watch;
-use tokio::task::JoinSet;
 
 use crate::ui::UiNetworkStatus;
 
@@ -14,56 +12,43 @@ pub trait NetworkStatusListener: Send + Sync {
     fn on_status_changed(&self, status: UiNetworkStatus);
 }
 
+static NETWORK_STATUS_LISTENER: OnceLock<Box<dyn NetworkStatusListener>> = OnceLock::new();
+
 #[derive(Clone, Debug)]
 pub(in crate::network) struct NwStatusHandle {
     snapshot_sender: Arc<watch::Sender<UiNetworkStatus>>,
-    has_listener: Arc<AtomicBool>,
-    tasks: Arc<Mutex<JoinSet<()>>>,
 }
 
 impl NwStatusHandle {
     pub(in crate::network) fn spawn(endpoint: Endpoint) -> Self {
-        Self::start(Some(endpoint))
+        let handle = Self::new();
+        spawn_watchers(endpoint, handle.snapshot_sender.clone());
+        handle
     }
 
-    #[cfg(test)]
-    pub(in crate::network) fn spawn_without_endpoint() -> Self {
-        Self::start(None)
-    }
-
-    fn start(endpoint: Option<Endpoint>) -> Self {
-        let snapshot_sender = Arc::new(
-            watch::channel(UiNetworkStatus {
-                home_relay_connected: false,
-                relay_address_count: 0,
-                direct_address_count: 0,
-                gossip_session_count: 0,
-            })
-            .0,
-        );
-
-        let mut tasks = JoinSet::new();
-        if let Some(endpoint) = endpoint {
-            spawn_watchers(&mut tasks, endpoint, snapshot_sender.clone());
-        }
-
+    pub(in crate::network) fn new() -> Self {
+        let (snapshot_sender, _) = watch::channel(UiNetworkStatus {
+            home_relay_connected: false,
+            relay_address_count: 0,
+            direct_address_count: 0,
+            gossip_session_count: 0,
+        });
         Self {
-            snapshot_sender,
-            has_listener: Arc::new(AtomicBool::new(false)),
-            tasks: Arc::new(Mutex::new(tasks)),
+            snapshot_sender: Arc::new(snapshot_sender),
         }
     }
 
-    pub(in crate::network) async fn set_gossip_session_count(&self, count: u32) -> Result<()> {
-        self.snapshot_sender.send_if_modified(|snapshot| {
+    pub(in crate::network) fn set_gossip_session_count(&self, count: u32) {
+        if self.snapshot_sender.send_if_modified(|snapshot| {
             if snapshot.gossip_session_count == count {
                 return false;
             }
             tracing::info!(count, "active gossip session count changed");
             snapshot.gossip_session_count = count;
             true
-        });
-        Ok(())
+        }) {
+            notify_listener(&self.snapshot_sender.borrow());
+        }
     }
 
     pub(in crate::network) fn subscribe(&self) -> watch::Receiver<UiNetworkStatus> {
@@ -78,47 +63,35 @@ impl NwStatusHandle {
         &self,
         listener: Box<dyn NetworkStatusListener>,
     ) -> Result<()> {
-        if self.has_listener.swap(true, Ordering::AcqRel) {
-            anyhow::bail!("network status listener already registered");
-        }
-
-        let listener: Arc<dyn NetworkStatusListener> = listener.into();
-        let mut snapshots = self.subscribe();
-        listener.on_status_changed(snapshots.borrow_and_update().clone());
-
-        self.tasks
-            .lock()
-            .expect("network status tasks lock poisoned")
-            .spawn(async move {
-                while snapshots.changed().await.is_ok() {
-                    listener.on_status_changed(snapshots.borrow_and_update().clone());
-                }
-            });
-        Ok(())
-    }
-
-    pub(in crate::network) async fn shutdown(&self) -> Result<()> {
-        self.tasks
-            .lock()
-            .expect("network status tasks lock poisoned")
-            .abort_all();
+        NETWORK_STATUS_LISTENER
+            .set(listener)
+            .map_err(|_| anyhow::anyhow!("network status listener already registered"))?;
+        notify_listener(&self.snapshot());
         Ok(())
     }
 }
 
+fn notify_listener(snapshot: &UiNetworkStatus) {
+    if let Some(listener) = NETWORK_STATUS_LISTENER.get() {
+        listener.on_status_changed(snapshot.clone());
+    }
+}
+
 fn publish_home_relay_connected(sender: &watch::Sender<UiNetworkStatus>, connected: bool) {
-    sender.send_if_modified(|snapshot| {
+    if sender.send_if_modified(|snapshot| {
         if snapshot.home_relay_connected == connected {
             return false;
         }
         tracing::info!(connected, "home relay connection changed");
         snapshot.home_relay_connected = connected;
         true
-    });
+    }) {
+        notify_listener(&sender.borrow());
+    }
 }
 
 fn publish_address_counts(sender: &watch::Sender<UiNetworkStatus>, relay: u32, direct: u32) {
-    sender.send_if_modified(|snapshot| {
+    if sender.send_if_modified(|snapshot| {
         if snapshot.relay_address_count == relay && snapshot.direct_address_count == direct {
             return false;
         }
@@ -126,19 +99,17 @@ fn publish_address_counts(sender: &watch::Sender<UiNetworkStatus>, relay: u32, d
         snapshot.relay_address_count = relay;
         snapshot.direct_address_count = direct;
         true
-    });
+    }) {
+        notify_listener(&sender.borrow());
+    }
 }
 
 /// Spawns the endpoint watchers as one task that stops when `endpoint` closes.
-fn spawn_watchers(
-    tasks: &mut JoinSet<()>,
-    endpoint: Endpoint,
-    snapshot_sender: Arc<watch::Sender<UiNetworkStatus>>,
-) {
+fn spawn_watchers(endpoint: Endpoint, snapshot_sender: Arc<watch::Sender<UiNetworkStatus>>) {
     let endpoint_closed = endpoint.closed();
     let relay_endpoint = endpoint.clone();
     let relay_sender = snapshot_sender.clone();
-    tasks.spawn(async move {
+    tokio::spawn(async move {
         endpoint_closed
             .run_until(futures_lite::future::zip(
                 forward_endpoint_addresses(endpoint, snapshot_sender),

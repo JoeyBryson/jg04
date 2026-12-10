@@ -55,11 +55,11 @@ impl NwService {
             span: tracing::Span::current(),
         };
         let sync_initiator = SyncInitiator::new(endpoint.clone(), sync_store);
-        let sync_scheduler = SyncHandle::spawn(sync_initiator.clone());
+        let sync_handle = SyncHandle::spawn(sync_initiator.clone());
         let chat_sessions = ChatSessionsHandle::spawn(
             gossip.clone(),
             SessionManagerStore::new(db_client.clone()).await?,
-            sync_scheduler.clone(),
+            sync_handle.clone(),
             status.clone(),
         )
         .await?;
@@ -85,7 +85,7 @@ impl NwService {
             router,
             chat_sessions,
             chat_invites,
-            sync_scheduler,
+            sync_scheduler: sync_handle,
             status,
         })
     }
@@ -156,7 +156,6 @@ impl NwService {
     pub(in crate::network) async fn shutdown(&mut self) -> Result<()> {
         self.sync_scheduler.shutdown().await?;
         self.chat_sessions.shutdown().await?;
-        self.chat_invites.shutdown().await?;
-        self.status.shutdown().await
+        self.chat_invites.shutdown().await
     }
 }

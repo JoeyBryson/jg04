@@ -132,7 +132,7 @@ db_requests! {
         GetNwProfile() -> NwProfile => get_nw_profile { async get_nw_profile_async, sync get_nw_profile_sync };
         GetNwChats() -> Vec<NwChat> => get_nw_chats { async get_nw_chats, sync get_nw_chats_sync };
         GetNwChatMembers(topic_id: TopicId) -> Vec<NwChatMember> => get_nw_chat_members { async get_nw_chat_members };
-        GetNwChat(topic_id: TopicId) -> NwChat => get_nw_chat { async get_nw_chat };
+        GetNwChat(topic_id: TopicId) -> NwChat => get_nw_chat { async get_nw_chat, sync get_nw_chat_sync };
         GetNwChatMessages(topic_id: TopicId) -> Vec<NwMessage> => get_nw_chat_messages { async get_nw_chat_messages };
         GetNwChatLedgerHead(topic_id: TopicId) -> NwLedgerHead => get_nw_chat_ledger_head { async get_nw_chat_ledger_head };
         GetNwChatChainSamples(topic_id: TopicId, seqs: Vec<u64>) -> Vec<NwChainSample> => get_nw_chat_chain_samples { async get_nw_chat_chain_samples };

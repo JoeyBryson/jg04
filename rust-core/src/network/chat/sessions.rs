@@ -12,6 +12,7 @@ use crate::network::persistence::SessionManagerStore;
 use crate::network::status::NwStatusHandle;
 use crate::network::sync::SyncHandle;
 use crate::network::{NwChat, NwChatMember, NwChatMemberStatus, short_topic_id};
+use crate::ui::UiNetworkStatus;
 
 #[derive(Clone, Debug)]
 /// Cloneable command handle for the actor that owns all active chat sessions.
@@ -202,7 +203,7 @@ impl ChatSessionsHandle {
             ChatSession::spawn(store.spawn_session_store(chat), gossip, sync_scheduler).await?;
 
         sessions.insert(topic_id, session);
-        publish_session_count(status, sessions.len()).await;
+        publish_session_count(status, sessions.len());
 
         tracing::info!(topic_id = %short_topic_id(&topic_id), "chat session started");
 
@@ -218,7 +219,7 @@ impl ChatSessionsHandle {
         status: NwStatusHandle,
     ) {
         let mut network_status = status.subscribe();
-        let mut previous_connectivity = connectivity_snapshot(&network_status.borrow());
+        let mut previous = network_status.borrow().clone();
 
         loop {
             let command = tokio::select! {
@@ -229,16 +230,15 @@ impl ChatSessionsHandle {
                         continue;
                     }
 
-                    let current = connectivity_snapshot(&network_status.borrow_and_update());
-                    let refresh_peers =
-                        should_refresh_peers(previous_connectivity, current);
-                    previous_connectivity = current;
+                    let current = network_status.borrow_and_update().clone();
+                    let refresh_peers = should_refresh_peers(&previous, &current);
+                    previous = current.clone();
 
                     if refresh_peers {
                         tracing::info!(
-                            relay_connected = current.relay_connected,
-                            relay_addresses = current.relay_addresses,
-                            direct_addresses = current.direct_addresses,
+                            relay_connected = current.home_relay_connected,
+                            relay_addresses = current.relay_address_count,
+                            direct_addresses = current.direct_address_count,
                             "network connectivity changed; refreshing gossip peers"
                         );
                         if let Err(error) =
@@ -319,7 +319,7 @@ impl ChatSessionsHandle {
 
                 ChatSessionCommand::Shutdown { reply } => {
                     sessions.clear();
-                    publish_session_count(&status, 0).await;
+                    publish_session_count(&status, 0);
                     let _ = reply.send(Ok(()));
                     return;
                 }
@@ -327,7 +327,7 @@ impl ChatSessionsHandle {
         }
 
         sessions.clear();
-        publish_session_count(&status, 0).await;
+        publish_session_count(&status, 0);
     }
 
     async fn refresh_session_peers(
@@ -380,44 +380,21 @@ impl ChatSessionsHandle {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ConnectivitySnapshot {
-    relay_connected: bool,
-    relay_addresses: u32,
-    direct_addresses: u32,
-}
+fn should_refresh_peers(previous: &UiNetworkStatus, current: &UiNetworkStatus) -> bool {
+    let previous_had_addresses = previous.relay_address_count > 0 || previous.direct_address_count > 0;
+    let current_has_addresses = current.relay_address_count > 0 || current.direct_address_count > 0;
+    let address_set_changed = previous.relay_address_count != current.relay_address_count
+        || previous.direct_address_count != current.direct_address_count;
 
-fn connectivity_snapshot(status: &crate::ui::UiNetworkStatus) -> ConnectivitySnapshot {
-    let relay_connected = status.home_relay_connected;
-    ConnectivitySnapshot {
-        relay_connected,
-        relay_addresses: status.relay_address_count,
-        direct_addresses: status.direct_address_count,
-    }
-}
-
-fn should_refresh_peers(previous: ConnectivitySnapshot, current: ConnectivitySnapshot) -> bool {
-    let previous_had_addresses = previous.relay_addresses > 0 || previous.direct_addresses > 0;
-    let current_has_addresses = current.relay_addresses > 0 || current.direct_addresses > 0;
-    let address_set_changed = previous.relay_addresses != current.relay_addresses
-        || previous.direct_addresses != current.direct_addresses;
-
-    (!previous.relay_connected && current.relay_connected)
+    (!previous.home_relay_connected && current.home_relay_connected)
         || (!previous_had_addresses && current_has_addresses)
-        || (previous.relay_connected && current.relay_connected && address_set_changed)
+        || (previous.home_relay_connected && current.home_relay_connected && address_set_changed)
 }
 
-async fn publish_session_count(status: &NwStatusHandle, count: usize) {
-    let count = match u32::try_from(count) {
-        Ok(count) => count,
-        Err(error) => {
-            tracing::warn!(%error, "failed to convert active gossip session count");
-            return;
-        }
-    };
-
-    if let Err(error) = status.set_gossip_session_count(count).await {
-        tracing::warn!(%error, "failed to publish gossip session count");
+fn publish_session_count(status: &NwStatusHandle, count: usize) {
+    match u32::try_from(count) {
+        Ok(count) => status.set_gossip_session_count(count),
+        Err(error) => tracing::warn!(%error, "failed to convert active gossip session count"),
     }
 }
 
@@ -432,55 +409,39 @@ mod tests {
     use crate::network::sync::SyncInitiator;
     use crate::network::{NwContact, NwProfile};
 
+    fn connectivity(
+        relay_connected: bool,
+        relay_addresses: u32,
+        direct_addresses: u32,
+    ) -> UiNetworkStatus {
+        UiNetworkStatus {
+            home_relay_connected: relay_connected,
+            relay_address_count: relay_addresses,
+            direct_address_count: direct_addresses,
+            gossip_session_count: 0,
+        }
+    }
+
     #[test]
     fn connectivity_recovery_triggers_peer_refresh_without_polling() {
-        let offline = ConnectivitySnapshot {
-            relay_connected: false,
-            relay_addresses: 0,
-            direct_addresses: 0,
-        };
-        let direct_only = ConnectivitySnapshot {
-            direct_addresses: 1,
-            ..offline
-        };
-        let relay_online = ConnectivitySnapshot {
-            relay_connected: true,
-            relay_addresses: 1,
-            ..direct_only
-        };
+        let offline = connectivity(false, 0, 0);
+        let direct_only = connectivity(false, 0, 1);
+        let relay_online = connectivity(true, 1, 1);
 
-        assert!(should_refresh_peers(offline, direct_only));
-        assert!(should_refresh_peers(direct_only, relay_online));
-        assert!(!should_refresh_peers(relay_online, relay_online));
+        assert!(should_refresh_peers(&offline, &direct_only));
+        assert!(should_refresh_peers(&direct_only, &relay_online));
+        assert!(!should_refresh_peers(&relay_online, &relay_online));
     }
 
     #[test]
     fn connectivity_loss_does_not_redial_stale_addresses() {
-        let online = ConnectivitySnapshot {
-            relay_connected: true,
-            relay_addresses: 1,
-            direct_addresses: 2,
-        };
-        let disconnected_with_stale_addresses = ConnectivitySnapshot {
-            relay_connected: false,
-            ..online
-        };
+        let online = connectivity(true, 1, 2);
+        let disconnected_with_stale_addresses = connectivity(false, 1, 2);
 
         assert!(!should_refresh_peers(
-            online,
-            disconnected_with_stale_addresses
+            &online,
+            &disconnected_with_stale_addresses
         ));
-    }
-
-    #[tokio::test]
-    async fn status_publication_failure_is_non_fatal() -> Result<()> {
-        let status = NwStatusHandle::spawn_without_endpoint();
-        status.shutdown().await?;
-
-        publish_session_count(&status, 1).await;
-
-        assert_eq!(status.snapshot().gossip_session_count, 0);
-        Ok(())
     }
 
     #[test]
@@ -514,7 +475,7 @@ mod tests {
             let gossip = Gossip::builder().spawn(endpoint.clone());
             let sync_scheduler =
                 SyncHandle::spawn(SyncInitiator::new(endpoint, SyncStore::new(client.clone())));
-            let status = NwStatusHandle::spawn_without_endpoint();
+            let status = NwStatusHandle::new();
             let sessions = ChatSessionsHandle::spawn(
                 gossip.clone(),
                 SessionManagerStore::new(client).await?,
@@ -541,7 +502,6 @@ mod tests {
 
             sessions.shutdown().await?;
             sync_scheduler.shutdown().await?;
-            status.shutdown().await?;
             Ok::<_, anyhow::Error>(())
         })
     }
